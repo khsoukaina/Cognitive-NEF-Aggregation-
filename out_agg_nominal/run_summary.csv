@@ -1,0 +1,2 @@
+psdb_profile,nef_profile,load_profile,mode,policy,n_ues,total_requests,nef_calls,mean_batch,p95_e2e_ms,p99_e2e_ms,psdb_viol_pct,p95_wait_ms,p95_nef_ms
+realistic,medium,nominal,agg,dynamic,100,5852,1507,3.883211678832117,265.5559741576345,375.60660756227077,4.716336295283663,143.67012977600098,180.2397570602354

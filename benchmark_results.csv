@@ -1,0 +1,19 @@
+scenario_id,scenario_name,n_ues,load_profile,nef_profile,psdb_profile,mode,policy,total_requests,nef_calls,mean_batch,signaling_reduction,p50_e2e_ms,p95_e2e_ms,p99_e2e_ms,mean_wait_ms,psdb_viol_pct,bypass_count,bypass_pct
+S1,AR Light,50,nominal,fast,realistic,baseline,none,2266,2266,1.0,0.0,37.18,125.73,181.25,0.0,0.09,0,0.0
+S1,AR Light,50,nominal,fast,realistic,agg_fixed,fixed,2250,654,3.44,70.93,70.67,213.45,283.53,38.66,1.42,0,0.0
+S1,AR Light,50,nominal,fast,realistic,agg_dynamic,dynamic,2262,660,3.427,70.82,71.17,204.77,269.49,39.73,1.68,0,0.0
+S2,VR Standard,100,nominal,medium,realistic,baseline,none,4521,4521,1.0,0.0,55.25,180.24,272.15,0.0,0.73,0,0.0
+S2,VR Standard,100,nominal,medium,realistic,agg_fixed,fixed,4514,1286,3.51,71.51,94.35,252.19,348.58,38.75,3.74,0,0.0
+S2,VR Standard,100,nominal,medium,realistic,agg_dynamic,dynamic,4529,1302,3.478,71.25,97.14,263.86,369.88,40.69,4.84,0,0.0
+S3,XR Dense,200,stress,medium,mixed,baseline,none,43435,43435,1.0,0.0,55.33,182.44,277.28,0.0,8.04,0,0.0
+S3,XR Dense,200,stress,medium,mixed,agg_fixed,fixed,43346,13377,4.286,69.14,68.16,197.87,292.29,10.88,8.15,4258,9.82
+S3,XR Dense,200,stress,medium,mixed,agg_dynamic,dynamic,43396,13454,4.313,69.0,70.82,198.87,306.48,12.97,8.68,4417,10.18
+S4,XR Fast Core,200,stress,fast,mixed,baseline,none,43402,43402,1.0,0.0,36.86,121.86,185.43,0.0,4.9,0,0.0
+S4,XR Fast Core,200,stress,fast,mixed,agg_fixed,fixed,43421,13527,4.269,68.85,49.73,137.71,196.59,10.93,4.89,4382,10.09
+S4,XR Fast Core,200,stress,fast,mixed,agg_dynamic,dynamic,43416,13381,4.283,69.18,52.49,140.9,206.89,13.02,4.65,4233,9.75
+S5,XR Massive,500,stress,medium,realistic,baseline,none,108534,108534,1.0,0.0,55.6,183.26,278.8,0.0,0.88,0,0.0
+S5,XR Massive,500,stress,medium,realistic,agg_fixed,fixed,108457,30608,3.543,71.78,65.53,193.31,284.4,8.46,0.97,0,0.0
+S5,XR Massive,500,stress,medium,realistic,agg_dynamic,dynamic,108576,30511,3.559,71.9,67.42,195.95,292.96,10.17,1.18,0,0.0
+S6,Mixed Dense,500,stress,slow,mixed,baseline,none,108555,108555,1.0,0.0,128.37,385.64,575.01,0.0,23.3,0,0.0
+S6,Mixed Dense,500,stress,slow,mixed,agg_fixed,fixed,108560,33333,4.313,69.3,140.98,401.82,600.41,10.97,25.11,10629,9.79
+S6,Mixed Dense,500,stress,slow,mixed,agg_dynamic,dynamic,108614,33743,4.29,68.93,142.92,402.45,594.47,12.59,25.51,10987,10.12
