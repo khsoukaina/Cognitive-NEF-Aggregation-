@@ -1,27 +1,30 @@
-NEF Window Predictor — Metrics (v3 corrigé)
+NEF Window Predictor — Metrics (v4)
 ========================================
 Target   : optimal_window_ms
 Features : ['load_history', 'psdb_ms_target', 'burst_flag', 'n_ues_norm', 'req_rate', 'nef_load_est', 'priority_score', 'recent_viol_rate']
 
-train_mae: 0.8123
-train_rmse: 1.3285
+train_mae: 0.8129
+train_rmse: 1.3315
 train_r2: 0.9932
-val_mae: 0.9756
-val_rmse: 1.7480
-val_r2: 0.9895
-test_mae: 1.1584
-test_rmse: 1.8723
-test_r2: 0.9863
+val_mae: 0.9905
+val_rmse: 1.7624
+val_r2: 0.9893
+test_mae: 1.1614
+test_rmse: 1.8783
+test_r2: 0.9862
 feature_importance:
-  psdb_ms_target: 39.9%
-  req_rate: 22.9%
-  priority_score: 15.6%
-  load_history: 8.9%
-  n_ues_norm: 8.6%
-  nef_load_est: 2.8%
-  recent_viol_rate: 1.1%
-  burst_flag: 0.2%
+  psdb_ms_target: 41.4%
+  req_rate: 22.5%
+  priority_score: 15.7%
+  n_ues_norm: 8.4%
+  load_history: 8.0%
+  nef_load_est: 2.7%
+  recent_viol_rate: 1.2%
+  burst_flag: 0.1%
+cv_mae_mean: 0.9595
+cv_mae_std: 0.1187
 
-Best Iteration : 1995 / 2000
+Best Iteration : 1998 / 2000
 Task type      : GPU
-Overfitting gap: 0.163 ms
+Biais          : -0.854 ms
+CV MAE         : 0.960 ± 0.119 ms

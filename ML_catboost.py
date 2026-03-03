@@ -1,285 +1,240 @@
 #!/usr/bin/env python3
 """
-train_catboost.py — CatBoostRegressor NEF Window Predictor
-Version 2026-02-25_v3_corrected
+train_catboost.py — CatBoost NEF Fraction Predictor
+Version 2026-03-03_vFinale
 
-FIXES vs v2 :
-  [1] iterations : 800 → 1200 (modèle n'avait pas convergé, best_iter=799/800)
-  [2] early_stopping_rounds : 50 → 80 (laisser plus de marge à la convergence)
-  [3] min_data_in_leaf : 20 → 10 (meilleure capture des patterns rares)
-  [4] feature_names dans Pool : nommage explicite pour importance lisible
-  [5] Corrélation features vs target affichée avant entraînement
+PIPELINE :
+  1. python data_gen.py   (bases 0.88/0.68/0.50 — dataset v4)
+  2. python train_catboost.py
+  3. python benchmark_scenarios.py
 """
 
-import pandas as pd
 import numpy as np
-from catboost import CatBoostRegressor, Pool
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import mean_absolute_error, r2_score, mean_squared_error
+import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
 import joblib
 from pathlib import Path
-import warnings
-warnings.filterwarnings("ignore")
+from sklearn.model_selection import train_test_split, KFold
+from sklearn.metrics import mean_absolute_error, r2_score
+from catboost import CatBoostRegressor
 
-# =============================================================================
+# ---------------------------------------------------------------------------
 # CONFIG
-# =============================================================================
-MODEL_NAME   = "nef_batch_predictor"
-TARGET_COL   = "optimal_window_ms"
+# ---------------------------------------------------------------------------
+BASE_DIR  = Path("C:/Users/skhalil_37365/Documents/NEF AGG 3")
+DATA_PATH = BASE_DIR / "xr_qos_requests.csv"
+MODEL_DIR = BASE_DIR / "nef_batch_predictor"
+MODEL_DIR.mkdir(exist_ok=True)
+
+TARGET_COL   = "optimal_fraction"
 FEATURE_COLS = [
-    "load_history",      # EMA charge historique UE   (0–1)  [FIX 1]
-    "psdb_ms_target",    # budget PSDB du service     (ms)
-    "burst_flag",        # indicateur burst           (0/1)
-    "n_ues_norm",        # n_ues / 500.0
-    "req_rate",          # 1.0=nominal / 5.0=stress
-    "nef_load_est",      # charge NEF temps réel      (0–1)
-    "priority_score",    # 1=low / 2=med / 3=high
-    "recent_viol_rate",  # EMA violations récentes    (0–1)  [FIX 2]
+    "load_history", "psdb_ms_target", "burst_flag",
+    "n_ues_norm", "req_rate", "nef_load_est",
+    "priority_score", "recent_viol_rate",
 ]
 
-print("=" * 70)
-print("  CatBoost NEF Window Predictor — Training (v3 corrigé)")
-print("=" * 70)
+# Seuils de validation — bloque la sauvegarde si non respectés
+IMPORTANCE_THRESHOLDS = {
+    "psdb_ms_target":   {"max": 10.0},
+    "recent_viol_rate": {"min":  1.0},
+    "nef_load_est":     {"min":  2.0},
+    "load_history":     {"min":  2.0},
+}
 
-# =============================================================================
-# 1. LOAD DATA
-# =============================================================================
-CSV_PATH = Path("xr_qos_requests.csv")
-if not CSV_PATH.exists():
-    raise FileNotFoundError(
-        "\n[ERREUR] xr_qos_requests.csv introuvable.\n"
-        "  → Lance d'abord : python data_generator.py"
-    )
+CATBOOST_PARAMS = dict(
+    iterations=4000,
+    learning_rate=0.05,
+    depth=6,
+    loss_function="MAE",
+    eval_metric="MAE",
+    early_stopping_rounds=200,
+    random_seed=42,
+    verbose=200,
+    thread_count=-1,
+)
 
-df = pd.read_csv(CSV_PATH)
-df = df.drop(columns=[c for c in df.columns if c.startswith("_")], errors="ignore")
+# ---------------------------------------------------------------------------
+# Load + vérification pré-entraînement
+# ---------------------------------------------------------------------------
+df = pd.read_csv(DATA_PATH)
+assert TARGET_COL in df.columns, f"Colonne '{TARGET_COL}' absente — relance data_gen.py"
+print(f"Dataset : {len(df)} samples | target = {TARGET_COL}")
+print(df[TARGET_COL].describe().round(4))
 
-required = set(FEATURE_COLS + [TARGET_COL])
-missing  = required - set(df.columns)
-if missing:
-    raise ValueError(
-        f"\n[ERREUR] Colonnes manquantes : {missing}\n"
-        f"  → Supprime xr_qos_requests.csv et relance data_generator.py v3"
-    )
-
-print(f"\nDataset : {len(df)} samples | {len(FEATURE_COLS)} features → {TARGET_COL}")
-print("\nDistribution target :")
-print(df[TARGET_COL].describe().round(2))
-
-# [FIX 5] Afficher les corrélations avant entraînement
-print("\nCorrélations features → target (doit inclure load_history ≠ 0) :")
-corrs = df[FEATURE_COLS].corrwith(df[TARGET_COL]).sort_values(ascending=False)
-for feat, corr in corrs.items():
-    bar = "█" * int(abs(corr) * 20)
-    sign = "+" if corr >= 0 else "-"
-    print(f"  {feat:<22} {sign}{abs(corr):.3f}  {bar}")
+corr_psdb = df["psdb_ms_target"].corr(df[TARGET_COL])
+print(f"\nCorr psdb↔fraction    : {corr_psdb:+.3f}  (attendu < 0.05)")
+if abs(corr_psdb) > 0.15:
+    print("  ⚠️  psdb encore corrélé — vérifier data_gen.py TARGET_COL")
 
 X = df[FEATURE_COLS].values
 y = df[TARGET_COL].values
 
-# Split séquentiel (préserve la temporalité des bursts EMA)
-X_train, X_temp, y_train, y_temp = train_test_split(
-    X, y, test_size=0.30, shuffle=False, random_state=42
-)
-X_val, X_test, y_val, y_test = train_test_split(
-    X_temp, y_temp, test_size=0.50, shuffle=False, random_state=42
-)
-print(f"\nSplits : train={len(X_train)} | val={len(X_val)} | test={len(X_test)}")
+X_tv,    X_test,  y_tv,    y_test  = train_test_split(X, y, test_size=0.15, random_state=42)
+X_train, X_val,   y_train, y_val   = train_test_split(X_tv, y_tv, test_size=0.176, random_state=42)
+test_indices = train_test_split(np.arange(len(df)), test_size=0.15, random_state=42)[1]
+df_test = df.iloc[test_indices].copy()
 
-# =============================================================================
-# 2. ENTRAÎNEMENT CATBOOST
-# =============================================================================
-try:
-    import subprocess
-    gpu_ok = subprocess.run(
-        ["nvidia-smi"], capture_output=True, timeout=5
-    ).returncode == 0
-except Exception:
-    gpu_ok = False
-task_type = "GPU" if gpu_ok else "CPU"
-print(f"\nDevice : {task_type}")
+print(f"Split : train={len(X_train)}  val={len(X_val)}  test={len(X_test)}")
 
-params = dict(
-    iterations            = 2000,   # [FIX 1] 800 → 1200 (was best_iter=799/800)
-    learning_rate         = 0.04,
-    depth                 = 7,
-    l2_leaf_reg           = 3,
-    min_data_in_leaf      = 10,     # [FIX 3] 20 → 10 (patterns rares mieux capturés)
-    random_seed           = 42,
-    verbose               = 200,
-    early_stopping_rounds = 100,     # [FIX 2] 50 → 80 (plus de marge convergence)
-    loss_function         = "RMSE",
-    eval_metric           = "MAE",
-    task_type             = task_type,
-)
-if gpu_ok:
-    params["devices"] = "0"
+# ---------------------------------------------------------------------------
+# Entraînement
+# ---------------------------------------------------------------------------
+model = CatBoostRegressor(**CATBOOST_PARAMS)
+model.fit(X_train, y_train, eval_set=(X_val, y_val), use_best_model=True)
 
-model = CatBoostRegressor(**params)
-model.fit(
-    Pool(X_train, y_train, feature_names=FEATURE_COLS),  # [FIX 4]
-    eval_set=Pool(X_val, y_val, feature_names=FEATURE_COLS),
-)
+y_pred   = model.predict(X_test)
+mae_frac = mean_absolute_error(y_test, y_pred)
+r2_frac  = r2_score(y_test, y_pred)
+print(f"\nTest MAE (fraction) : {mae_frac:.4f}")
+print(f"Test R²  (fraction) : {r2_frac:.4f}")
 
-# =============================================================================
-# 3. MÉTRIQUES
-# =============================================================================
-def rmse(y_true, y_pred):
-    return float(np.sqrt(mean_squared_error(y_true, y_pred)))
+# ---------------------------------------------------------------------------
+# Biais systématique en ms
+# ---------------------------------------------------------------------------
+df_test = df_test.copy()
+df_test["pred_fraction"]  = y_pred
+df_test["pred_ms_approx"] = df_test["pred_fraction"] * df_test["psdb_ms_target"]
+df_test["true_ms"]        = df_test["optimal_window_ms"]
+bias_mean_ms = float((df_test["pred_ms_approx"] - df_test["true_ms"]).mean())
+bias_std_ms  = float((df_test["pred_ms_approx"] - df_test["true_ms"]).std())
+print(f"Biais systématique  : {bias_mean_ms:+.3f} ± {bias_std_ms:.3f} ms")
 
-splits = {
-    "train": (X_train, y_train),
-    "val":   (X_val,   y_val),
-    "test":  (X_test,  y_test),
-}
-preds = {s: model.predict(X) for s, (X, _) in splits.items()}
+# ---------------------------------------------------------------------------
+# Validation feature importance
+# ---------------------------------------------------------------------------
+feat_imp = pd.Series(
+    model.get_feature_importance(), index=FEATURE_COLS
+).sort_values(ascending=False)
 
-metrics = {}
-for s, (_, y_true) in splits.items():
-    metrics[f"{s}_mae"]  = mean_absolute_error(y_true, preds[s])
-    metrics[f"{s}_rmse"] = rmse(y_true, preds[s])
-    metrics[f"{s}_r2"]   = r2_score(y_true, preds[s])
-metrics["feature_importance"] = dict(
-    zip(FEATURE_COLS, model.get_feature_importance())
-)
+print(f"\n{'='*55}")
+print("VALIDATION FEATURE IMPORTANCE")
+print(f"{'='*55}")
+validation_ok = True
+for feat, thr in IMPORTANCE_THRESHOLDS.items():
+    val    = feat_imp.get(feat, 0.0)
+    issues = []
+    if "max" in thr and val > thr["max"]:
+        issues.append(f"{val:.1f}% > max {thr['max']}%")
+    if "min" in thr and val < thr["min"]:
+        issues.append(f"{val:.1f}% < min {thr['min']}%")
+    mark = "❌" if issues else "✅"
+    print(f"  {mark} {feat:<22} : {', '.join(issues) if issues else f'{val:.1f}% OK'}")
+    if issues:
+        validation_ok = False
 
-print("\n MÉTRIQUES :")
-print(f"  Train  MAE={metrics['train_mae']:.3f} ms | RMSE={metrics['train_rmse']:.3f} | R²={metrics['train_r2']:.4f}")
-print(f"  Val    MAE={metrics['val_mae']:.3f} ms   | RMSE={metrics['val_rmse']:.3f}   | R²={metrics['val_r2']:.4f}")
-print(f"  Test   MAE={metrics['test_mae']:.3f} ms  | RMSE={metrics['test_rmse']:.3f}  | R²={metrics['test_r2']:.4f}")
-print(f"  Best iteration : {model.best_iteration_} / {params['iterations']}")
-
-# Overfitting check
-gap = metrics["val_mae"] - metrics["train_mae"]
-print(f"  Overfitting gap (val-train MAE) : {gap:.3f} ms "
-      f"{' OK' if gap < 0.5 else '  Modéré' if gap < 1.5 else ' Élevé'}")
-
-print("\n Feature Importance :")
-for f, imp in sorted(metrics["feature_importance"].items(), key=lambda x: -x[1]):
-    bar = "█" * int(imp / 3)
-    flag = " ← [was 0%!]" if f == "load_history" else \
-           " ← [feedback]" if f == "recent_viol_rate" else ""
-    print(f"  {f:<22} {imp:5.1f}%  {bar}{flag}")
-
-# =============================================================================
-# 4. VISUALISATIONS
-# =============================================================================
-fig, axs = plt.subplots(2, 2, figsize=(15, 10))
-fig.suptitle(
-    "CatBoost NEF Window Predictor — Training Results (v3 corrigé)\n"
-    f"Test MAE={metrics['test_mae']:.2f} ms | R²={metrics['test_r2']:.4f} | "
-    f"Best iter={model.best_iteration_}/{params['iterations']}",
-    fontsize=13, fontweight="bold",
-)
-
-# A. Prédit vs Réel
-ax = axs[0, 0]
-ax.scatter(y_test, preds["test"], alpha=0.4, s=12,
-           color="steelblue", label="Test points")
-mn = min(y_test.min(), preds["test"].min())
-mx = max(y_test.max(), preds["test"].max())
-ax.plot([mn, mx], [mn, mx], "r--", lw=2, label="Idéal")
-ax.set_xlabel("Vrai optimal_window_ms (ms)")
-ax.set_ylabel("Prédit optimal_window_ms (ms)")
-ax.set_title(f"Prédit vs Réel — Test Set\n"
-             f"MAE={metrics['test_mae']:.2f} ms | R²={metrics['test_r2']:.4f}")
-ax.legend(); ax.grid(True, alpha=0.3)
-
-# B. Feature Importance
-ax = axs[0, 1]
-feat_imp = pd.Series(metrics["feature_importance"]).sort_values()
-colors = []
+print(f"\nFeature importance complète :")
 for feat, val in feat_imp.items():
-    if val == feat_imp.max():
-        colors.append("#d62728")    # rouge = top feature
-    elif feat == "recent_viol_rate":
-        colors.append("#2ca02c")    # vert = boucle feedback
-    elif feat == "load_history":
-        colors.append("#ff7f0e")    # orange = feature corrigée
-    else:
-        colors.append("#1f77b4")
-feat_imp.plot(kind="barh", ax=ax, color=colors)
-for i, (idx, val) in enumerate(feat_imp.items()):
-    ax.text(val + 0.3, i, f"{val:.1f}%", va="center", fontsize=8)
-ax.set_title("Feature Importance\n(rouge=top | orange=load_hist fixed | vert=viol_rate)")
-ax.set_xlabel("Importance %"); ax.grid(True, alpha=0.3, axis="x")
+    bar = "█" * int(val / 2)
+    print(f"  {feat:<22} {val:5.1f}%  {bar}")
 
-# C. Distribution des erreurs
+if not validation_ok:
+    print(f"\n  ❌ MODÈLE NON SAUVEGARDÉ — corriger data_gen.py et relancer")
+    import sys; sys.exit(1)
+
+print("\n  ✅ Validation OK — sauvegarde en cours...")
+
+# ---------------------------------------------------------------------------
+# Cross-validation 5-fold
+# ---------------------------------------------------------------------------
+print("\nCross-validation 5-fold...")
+kf         = KFold(n_splits=5, shuffle=True, random_state=42)
+cv_maes    = []
+best_iters = model.best_iteration_
+cv_iters   = max(best_iters + 300, 500)
+for fold, (tr_idx, val_idx) in enumerate(kf.split(X)):
+    m = CatBoostRegressor(**{**CATBOOST_PARAMS, "verbose": 0, "iterations": cv_iters})
+    m.fit(X[tr_idx], y[tr_idx], eval_set=(X[val_idx], y[val_idx]), use_best_model=True)
+    cv_maes.append(mean_absolute_error(y[val_idx], m.predict(X[val_idx])))
+    print(f"  Fold {fold+1}: MAE={cv_maes[-1]:.4f}")
+cv_mean = np.mean(cv_maes)
+cv_std  = np.std(cv_maes)
+print(f"CV MAE : {cv_mean:.4f} ± {cv_std:.4f}")
+
+# ---------------------------------------------------------------------------
+# Sauvegarde
+# ---------------------------------------------------------------------------
+model.save_model(str(MODEL_DIR / "nef_batch_model.cbm"))
+joblib.dump({
+    "target_col":        TARGET_COL,
+    "feature_cols":      FEATURE_COLS,
+    "test_mae_frac":     float(mae_frac),
+    "test_r2_frac":      float(r2_frac),
+    "cv_mae_mean_frac":  float(cv_mean),
+    "cv_mae_std_frac":   float(cv_std),
+    "bias_mean_ms":      bias_mean_ms,
+    "bias_std_ms":       bias_std_ms,
+    "best_iteration":    best_iters,
+    "n_samples":         len(df),
+    "feat_importance":   feat_imp.to_dict(),
+    "validation_passed": True,
+}, str(MODEL_DIR / "metadata.joblib"))
+print(f"\nModèle   → {MODEL_DIR}/nef_batch_model.cbm")
+print(f"Metadata → {MODEL_DIR}/metadata.joblib")
+
+# ---------------------------------------------------------------------------
+# Visualisations
+# ---------------------------------------------------------------------------
+fig, axs = plt.subplots(2, 2, figsize=(16, 12))
+fig.suptitle(
+    f"CatBoost NEF Fraction Predictor — vFinale\n"
+    f"Test MAE={mae_frac:.4f} | R²={r2_frac:.4f} | "
+    f"CV MAE={cv_mean:.4f}±{cv_std:.4f} | Best iter={best_iters}/4000",
+    fontsize=12, fontweight="bold",
+)
+
+# 1. Scatter pred vs true
+ax = axs[0, 0]
+sc = ax.scatter(y_test, y_pred, alpha=0.25, s=6,
+                c=df_test["psdb_ms_target"].values, cmap="plasma")
+plt.colorbar(sc, ax=ax, label="psdb_ms_target (ms)")
+ax.plot([0, 1], [0, 1], "r--", linewidth=1.5, label="Idéal")
+ax.set_xlabel("Vrai optimal_fraction")
+ax.set_ylabel("Prédit optimal_fraction")
+ax.set_title(f"Prédit vs Réel — Test Set\nMAE={mae_frac:.4f} | R²={r2_frac:.4f}\n"
+             "(gradient psdb uniforme = décorrélation OK ✅)")
+ax.legend(); ax.grid(alpha=0.3)
+
+# 2. Feature importance
+ax = axs[0, 1]
+colors = []
+for feat in feat_imp.index[::-1]:
+    if feat == "psdb_ms_target":    colors.append("#aec7e8")
+    elif feat == "priority_score":  colors.append("#d62728")
+    elif "load" in feat:            colors.append("#ff7f0e")
+    elif "viol" in feat:            colors.append("#2ca02c")
+    else:                           colors.append("#1f77b4")
+ax.barh(feat_imp.index[::-1], feat_imp.values[::-1], color=colors)
+for i, v in enumerate(feat_imp.values[::-1]):
+    ax.text(v + 0.2, i, f"{v:.1f}%", va="center", fontsize=9)
+ax.set_title("Feature Importance — rouge=priority | orange=load | vert=viol | gris=psdb")
+ax.set_xlabel("Importance %"); ax.grid(alpha=0.3, axis="x")
+
+# 3. Distribution erreurs
+errors = y_pred - y_test
 ax = axs[1, 0]
-errors = y_test - preds["test"]
-sns.histplot(errors, kde=True, bins=40, ax=ax, color="orange", alpha=0.7)
-p95_abs = np.percentile(np.abs(errors), 95)
-ax.axvline(errors.mean(), color="r", ls="--", lw=2,
-           label=f"Moyenne: {errors.mean():+.2f} ms")
-ax.axvline(0, color="g", ls=":", lw=2, label="Zéro erreur")
-ax.axvline( p95_abs, color="purple", ls="-.", lw=1.5,
-            label=f"|err| p95: {p95_abs:.2f} ms")
-ax.axvline(-p95_abs, color="purple", ls="-.", lw=1.5)
-ax.set_title("Distribution Erreurs de Prédiction (ms)")
-ax.set_xlabel("Erreur (ms)"); ax.legend(); ax.grid(True, alpha=0.3)
+ax.hist(errors, bins=60, color="goldenrod", alpha=0.85, edgecolor="white")
+ax.axvline(np.mean(errors), color="red",    linestyle="--", label=f"Biais: {np.mean(errors):+.4f}")
+ax.axvline(0,               color="green",  linestyle=":",  label="Zéro erreur")
+p95 = np.percentile(np.abs(errors), 95)
+ax.axvline( p95, color="purple", linestyle="-.", label=f"|err| p95: {p95:.4f}")
+ax.axvline(-p95, color="purple", linestyle="-.")
+ax.set_title(f"Distribution Erreurs (fraction)\n"
+             f"Biais {np.mean(errors):+.4f} | Biais ms ≈ {bias_mean_ms:+.2f} ms")
+ax.set_xlabel("Erreur (fraction)"); ax.set_ylabel("Count")
+ax.legend(fontsize=8); ax.grid(alpha=0.3)
 
-# D. Learning Curves
+# 4. Learning curves
+evals = model.get_evals_result()
 ax = axs[1, 1]
-er = getattr(model, "evals_result_", {})
-if "learn" in er:
-    mk        = "MAE" if "MAE" in er["learn"] else "RMSE"
-    tr_curve  = er["learn"][mk]
-    val_curve = er["validation"][mk]
-    ax.plot(tr_curve,  label=f"Train {mk}", linewidth=2, color="#1f77b4")
-    ax.plot(val_curve, label=f"Val {mk}",   linewidth=2, color="#d62728")
-    best = model.best_iteration_
-    ax.axvline(best, color="g", ls="--", lw=1.5, label=f"Best iter: {best}")
-    ax.set_title(f"Learning Curves ({mk})\n"
-                 f"Best iter={best}/{params['iterations']} "
-                 f"{' convergé' if best < params['iterations'] - 50 else '⚠️ limite atteinte'}")
-    ax.set_xlabel("Iteration"); ax.set_ylabel(f"{mk} (ms)")
-    ax.legend(); ax.grid(True, alpha=0.3)
+ax.plot(evals["learn"]["MAE"],      label="Train MAE", color="steelblue", linewidth=1)
+ax.plot(evals["validation"]["MAE"], label="Val MAE",   color="crimson",   linewidth=1)
+ax.axvline(best_iters, color="green",  linestyle="--", label=f"Best iter: {best_iters}")
+ax.axhline(cv_mean,    color="purple", linestyle=":",  label=f"CV MAE: {cv_mean:.4f}±{cv_std:.4f}")
+ax.set_title(f"Learning Curves (MAE fraction)\nBest iter={best_iters}/4000")
+ax.set_xlabel("Iteration"); ax.set_ylabel("MAE (fraction)")
+ax.legend(fontsize=8); ax.grid(alpha=0.3)
 
 plt.tight_layout()
-plt.savefig("train_results.png", dpi=150, bbox_inches="tight")
+plt.savefig(str(MODEL_DIR / "training_results_vfinale.png"), dpi=150, bbox_inches="tight")
 plt.close()
-print("\nViz → train_results.png")
-
-# =============================================================================
-# 5. SAUVEGARDE
-# =============================================================================
-Path(MODEL_NAME).mkdir(exist_ok=True)
-model.save_model(f"{MODEL_NAME}/nef_batch_model.cbm")
-
-metadata = {
-    "metrics":         metrics,
-    "feature_cols":    FEATURE_COLS,
-    "target_col":      TARGET_COL,
-    "model_params":    model.get_params(),
-    "best_iteration":  model.best_iteration_,
-    "window_range_ms": [2.0, 50.0],
-    "n_samples_train": len(X_train),
-    "dataset_size":    len(df),
-    "version":         "2026-02-25_v3_corrected",
-}
-joblib.dump(metadata, f"{MODEL_NAME}/metadata.joblib")
-
-with open(f"{MODEL_NAME}/metrics.txt", "w") as f:
-    f.write("NEF Window Predictor — Metrics (v3 corrigé)\n")
-    f.write("=" * 40 + "\n")
-    f.write(f"Target   : {TARGET_COL}\n")
-    f.write(f"Features : {FEATURE_COLS}\n\n")
-    for k, v in metrics.items():
-        if isinstance(v, dict):
-            f.write(f"{k}:\n")
-            for feat, imp in sorted(v.items(), key=lambda x: -x[1]):
-                f.write(f"  {feat}: {imp:.1f}%\n")
-        else:
-            f.write(f"{k}: {v:.4f}\n")
-    f.write(f"\nBest Iteration : {model.best_iteration_} / {params['iterations']}\n")
-    f.write(f"Task type      : {task_type}\n")
-    f.write(f"Overfitting gap: {metrics['val_mae'] - metrics['train_mae']:.3f} ms\n")
-
-print(f"\nSauvegardes :")
-print(f"  Modèle    : {MODEL_NAME}/nef_batch_model.cbm")
-print(f"  Metadata  : {MODEL_NAME}/metadata.joblib")
-print(f"  Métriques : {MODEL_NAME}/metrics.txt")
-print(f"  Train viz : train_results.png")
-print("\nDone.")
+print(f"Plot → {MODEL_DIR}/training_results_vfinale.png")
