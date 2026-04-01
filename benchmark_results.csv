@@ -1,19 +1,19 @@
 scenario_id,scenario_name,n_ues,load_profile,nef_profile,psdb_profile,mode,policy,total_requests,nef_calls,mean_batch,signaling_reduction,p50_e2e_ms,p95_e2e_ms,p99_e2e_ms,mean_wait_ms,psdb_viol_pct,viol_buffered_pct,viol_bypass_pct,bypass_count,bypass_pct,pie_window_final_ms
-S1,AR Light,50,nominal,fast,realistic,baseline,none,2253,2253,1.0,0.0,36.62,124.6,193.04,0.0,0.22,0.22,0.0,0,0.0,0.0
-S1,AR Light,50,nominal,fast,realistic,agg_fixed,fixed_pie,2250,929,2.422,58.71,75.64,180.56,266.52,40.64,0.89,0.89,0.0,0,0.0,38.67
-S1,AR Light,50,nominal,fast,realistic,agg_dynamic,dynamic_ml,2263,652,3.471,71.19,109.85,219.03,275.25,67.52,2.03,2.03,0.0,0,0.0,0.0
-S2,VR Standard,100,nominal,medium,realistic,baseline,none,4518,4518,1.0,0.0,55.02,182.04,278.59,0.0,0.82,0.82,0.0,0,0.0,0.0
-S2,VR Standard,100,nominal,medium,realistic,agg_fixed,fixed_pie,4521,1874,2.412,58.55,99.18,232.53,338.56,40.35,2.52,2.52,0.0,0,0.0,2.0
-S2,VR Standard,100,nominal,medium,realistic,agg_dynamic,dynamic_ml,4516,1404,3.217,68.91,125.54,272.55,380.53,64.04,5.62,5.62,0.0,0,0.0,0.0
-S3,XR Dense,200,stress,medium,mixed,baseline,none,43423,43423,1.0,0.0,55.51,184.33,278.6,0.0,7.96,7.96,0.0,0,0.0,0.0
-S3,XR Dense,200,stress,medium,mixed,agg_fixed,fixed_pie,43448,13107,4.416,69.83,75.98,203.53,294.44,17.89,8.22,1.32,72.27,4226,9.73,2.0
-S3,XR Dense,200,stress,medium,mixed,agg_dynamic,dynamic_ml,43341,12161,4.989,71.94,81.6,212.25,305.47,21.72,8.64,1.6,71.81,4345,10.03,0.0
-S4,XR Fast Core,200,stress,fast,mixed,baseline,none,43414,43414,1.0,0.0,36.94,122.73,185.78,0.0,4.7,4.7,0.0,0,0.0,0.0
-S4,XR Fast Core,200,stress,fast,mixed,agg_fixed,fixed_pie,43413,13125,4.429,69.77,58.83,142.33,202.17,17.89,4.68,0.1,46.38,4291,9.88,2.0
-S4,XR Fast Core,200,stress,fast,mixed,agg_dynamic,dynamic_ml,43234,11999,5.045,72.25,63.99,154.38,214.25,21.91,4.69,0.14,46.19,4278,9.89,0.0
-S5,XR Massive,500,stress,medium,realistic,baseline,none,108536,108536,1.0,0.0,55.59,182.8,277.01,0.0,0.85,0.85,0.0,0,0.0,0.0
-S5,XR Massive,500,stress,medium,realistic,agg_fixed,fixed_pie,108461,27097,4.003,75.02,72.55,202.08,299.32,15.82,1.29,1.29,0.0,0,0.0,17.67
-S5,XR Massive,500,stress,medium,realistic,agg_dynamic,dynamic_ml,107943,24514,4.403,77.29,76.23,204.56,299.82,18.31,1.32,1.32,0.0,0,0.0,0.0
-S6,Mixed Dense,500,stress,slow,mixed,baseline,none,108446,108446,1.0,0.0,128.64,386.03,577.34,0.0,23.37,23.37,0.0,0,0.0,0.0
-S6,Mixed Dense,500,stress,slow,mixed,agg_fixed,fixed_pie,108524,32880,4.435,69.7,149.06,405.32,596.3,17.96,26.27,18.08,99.98,10856,10.0,2.0
-S6,Mixed Dense,500,stress,slow,mixed,agg_dynamic,dynamic_ml,108253,35469,3.966,67.24,147.15,406.35,599.11,16.55,26.29,18.02,99.97,10932,10.1,0.0
+S1,AR Light,50,nominal,fast,realistic,baseline,none,2263,2263,1.0,0.0,36.55,119.56,189.27,0.0,0.18,0.18,0.0,0,0.0,0.0
+S1,AR Light,50,nominal,fast,realistic,agg_fixed,fixed_pie,2251,961,2.342,57.31,77.85,178.28,238.38,39.98,0.49,0.49,0.0,0,0.0,6.47
+S1,AR Light,50,nominal,fast,realistic,agg_dynamic,dynamic_ml,2255,674,3.346,70.11,109.43,210.32,282.82,65.7,1.91,1.91,0.0,0,0.0,0.0
+S2,VR Standard,100,nominal,medium,realistic,baseline,none,4519,4519,1.0,0.0,55.42,178.54,276.72,0.0,0.82,0.82,0.0,0,0.0,0.0
+S2,VR Standard,100,nominal,medium,realistic,agg_fixed,fixed_pie,4532,1899,2.387,58.1,97.92,238.87,339.16,40.53,2.78,2.78,0.0,0,0.0,49.99
+S2,VR Standard,100,nominal,medium,realistic,agg_dynamic,dynamic_ml,4502,1439,3.129,68.04,123.85,260.43,368.56,63.34,4.95,4.95,0.0,0,0.0,0.0
+S3,XR Dense,200,stress,medium,mixed,baseline,none,43406,43406,1.0,0.0,55.4,181.76,278.11,0.0,8.02,8.02,0.0,0,0.0,0.0
+S3,XR Dense,200,stress,medium,mixed,agg_fixed,fixed_pie,43402,13305,4.392,69.34,76.1,204.5,294.72,17.87,8.6,1.36,72.26,4431,10.21,2.0
+S3,XR Dense,200,stress,medium,mixed,agg_dynamic,dynamic_ml,43456,12257,4.966,71.79,81.54,212.31,304.35,21.34,8.7,1.64,71.51,4391,10.1,0.0
+S4,XR Fast Core,200,stress,fast,mixed,baseline,none,43424,43424,1.0,0.0,36.81,121.87,183.89,0.0,4.83,4.83,0.0,0,0.0,0.0
+S4,XR Fast Core,200,stress,fast,mixed,agg_fixed,fixed_pie,43373,13206,4.416,69.55,57.97,143.07,207.61,17.96,4.87,0.14,47.04,4375,10.09,50.0
+S4,XR Fast Core,200,stress,fast,mixed,agg_dynamic,dynamic_ml,43465,12219,5.027,71.89,63.41,150.95,214.94,21.13,4.92,0.2,46.2,4459,10.26,0.0
+S5,XR Massive,500,stress,medium,realistic,baseline,none,108486,108486,1.0,0.0,55.65,184.63,278.39,0.0,0.88,0.88,0.0,0,0.0,0.0
+S5,XR Massive,500,stress,medium,realistic,agg_fixed,fixed_pie,108471,26963,4.023,75.14,72.51,199.99,293.81,15.68,1.17,1.17,0.0,0,0.0,39.71
+S5,XR Massive,500,stress,medium,realistic,agg_dynamic,dynamic_ml,108598,24556,4.422,77.39,75.82,202.55,300.92,17.74,1.36,1.36,0.0,0,0.0,0.0
+S6,Mixed Dense,500,stress,slow,mixed,baseline,none,108566,108566,1.0,0.0,128.52,384.52,574.93,0.0,23.23,23.23,0.0,0,0.0,0.0
+S6,Mixed Dense,500,stress,slow,mixed,agg_fixed,fixed_pie,108513,32921,4.406,69.66,148.66,406.21,592.49,17.83,26.32,18.24,99.95,10728,9.89,50.0
+S6,Mixed Dense,500,stress,slow,mixed,agg_dynamic,dynamic_ml,108518,34944,4.049,67.8,147.18,405.42,608.11,16.55,26.21,18.04,99.95,10816,9.97,0.0

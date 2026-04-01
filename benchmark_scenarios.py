@@ -22,6 +22,21 @@ try:
 except ImportError:
     JOBLIB_OK = False
 
+
+
+# =============================================================================
+# FONT CONFIG — lisibilité
+# =============================================================================
+FONT_CFG = {
+    "font.size":        13,
+    "axes.titlesize":   15,
+    "axes.labelsize":   13,
+    "xtick.labelsize":  12,
+    "ytick.labelsize":  12,
+    "legend.fontsize":  12,
+    "figure.titlesize": 16,
+}
+
 # =============================================================================
 # CONFIG
 # =============================================================================
@@ -65,6 +80,19 @@ SCENARIOS = [
      "psdb_profile": "mixed",     "duration_s": 45},
 ]
 MODES = ["baseline", "agg_fixed", "agg_dynamic"]
+
+
+# ── Ajout ici ────────────────────────────────────────────────────────────────
+mode_colors = {
+    "baseline":    "#4878CF",
+    "agg_fixed":   "#FF9F00",
+    "agg_dynamic": "#6ACC65",
+}
+mode_labels = {
+    "baseline":    "Baseline",
+    "agg_fixed":   "AGG Fixed-PIE (RFC 8033)",
+    "agg_dynamic": "AGG Dynamic CANEFA★",
+}
 
 # =============================================================================
 # NEFSimulator
@@ -171,7 +199,8 @@ class DynamicBuffer:
     # [F5] Fenêtre max conservative
     HI_BOUND_RATIO = 0.75
 
-    def __init__(self, model, nef, policy, base_timeout_s, bias_correction_ms=0.0):
+    def __init__(self, model, nef, policy, base_timeout_s, bias_correction_ms=0.0, service_nef_factor=None):
+        self.service_nef_factor = service_nef_factor or SERVICE_NEF_FACTOR
         self.model              = model
         self.nef                = nef
         self.policy             = policy
@@ -191,8 +220,7 @@ class DynamicBuffer:
         ) if policy == "fixed" else None
 
     def _psdb_residual_ms(self, psdb_ms, service_type):
-        return max(0.0, psdb_ms
-                   - self.nef.estimate_lat_ms() * SERVICE_NEF_FACTOR[service_type])
+        return max(0.0, psdb_ms - self.nef.estimate_lat_ms() * self.service_nef_factor[service_type])  # ← self.
 
     def _b_max(self):
         if not self.buffer:
@@ -347,7 +375,8 @@ def make_req(ue_id, n_ues, load_profile, psdb_profile, nef_load):
     }
 
 
-async def simulate_ue(ue_id, scenario, mode, nef, sem, buffer_obj, req_rows, batch_rows):
+async def simulate_ue(ue_id, scenario, mode, nef, sem, buffer_obj, req_rows, batch_rows, service_nef_factor=None):
+    snf = service_nef_factor or SERVICE_NEF_FACTOR
     async with sem:
         t0 = time.time()
         while time.time() - t0 < scenario["duration_s"]:
@@ -375,7 +404,8 @@ async def simulate_ue(ue_id, scenario, mode, nef, sem, buffer_obj, req_rows, bat
 # =============================================================================
 # run_scenario
 # =============================================================================
-async def run_scenario(scenario, mode, model, bias_correction_ms=0.0):
+async def run_scenario(scenario, mode, model, bias_correction_ms=0.0,  service_nef_factor=None):
+    snf = service_nef_factor or SERVICE_NEF_FACTOR
     nef         = NEFSimulator(nef_profile=scenario["nef_profile"], seed=42)
     req_rows:   List[Dict] = []
     batch_rows: List[Dict] = []
@@ -385,17 +415,17 @@ async def run_scenario(scenario, mode, model, bias_correction_ms=0.0):
         policy_str = "none"
     elif mode == "agg_fixed":
         buffer_obj = DynamicBuffer(model=None, nef=nef, policy="fixed",
-                                   base_timeout_s=0.015)
+                                   base_timeout_s=0.015, service_nef_factor=snf)
         policy_str = "fixed_pie"
     else:
         buffer_obj = DynamicBuffer(model=model, nef=nef, policy="dynamic",
                                    base_timeout_s=0.015,
-                                   bias_correction_ms=bias_correction_ms)
+                                   bias_correction_ms=bias_correction_ms, service_nef_factor=snf)
         policy_str = "dynamic_ml"
 
     sem   = asyncio.Semaphore(50)
     tasks = [asyncio.create_task(simulate_ue(
-        i + 1, scenario, mode, nef, sem, buffer_obj, req_rows, batch_rows
+        i + 1, scenario, mode, nef, sem, buffer_obj, req_rows, batch_rows, snf
     )) for i in range(scenario["n_ues"])]
     await asyncio.gather(*tasks)
 
@@ -502,112 +532,135 @@ async def main():
     df.to_csv("benchmark_results.csv", index=False)
     print(f"\n  CSV → benchmark_results.csv")
 
-    # ── Visualisations ──────────────────────────────────────────────────────
-    plot_benchmark(df)            # barres comparatives 6 métriques
-    plot_violation_donuts(df)     # [F6] donuts source violations CNA
+    plot_benchmark(df)
+    plot_violation_donuts(df)
+
 
 
 # =============================================================================
-# VISUALISATION 1 — Barres comparatives
+# HELPER commun — barres groupées
 # =============================================================================
-def plot_benchmark(df):
-    scenarios   = df["scenario_id"].unique()
-    mode_colors = {"baseline": "#4878CF", "agg_fixed": "#FF9F00", "agg_dynamic": "#6ACC65"}
-    mode_labels = {
-        "baseline":    "Baseline",
-        "agg_fixed":   "AGG Fixed-PIE (RFC 8033)",
-        "agg_dynamic": "AGG Dynamic CNA★",
-    }
-    sc_names  = [df[df["scenario_id"] == s]["scenario_name"].iloc[0] for s in scenarios]
+def _grouped_bars(ax, df, scenarios, sc_names, metric, fmt,
+                  annotate_bypass=False, annotate_pie=False):
     x         = np.arange(len(scenarios))
     bar_width = 0.25
     offsets   = [-bar_width, 0, bar_width]
+    all_vals  = []
+    bar_data  = {}
 
-    fig, axs = plt.subplots(3, 2, figsize=(18, 16))
-    fig.suptitle(
-        "CNA Performance Benchmark — XR/VR/AR Scenarios\n"
-        "Baseline vs AGG Fixed-PIE (RFC 8033) vs AGG Dynamic CNA★ — vFinale+donuts",
-        fontsize=13, fontweight="bold", y=1.02,
+    for mode, off in zip(MODES, offsets):
+        vals = []
+        for s in scenarios:
+            sub = df[(df["scenario_id"] == s) & (df["mode"] == mode)]
+            vals.append(float(sub[metric].values[0]) if len(sub) > 0 else 0.0)
+        all_vals.extend(vals)
+        bar_data[mode] = (vals, off)
+
+    max_val = max(all_vals) if all_vals else 1.0
+
+    for mode, (vals, off) in bar_data.items():
+        bars = ax.bar(x + off, vals, bar_width,
+                      label=mode_labels[mode],
+                      color=mode_colors[mode],
+                      edgecolor="white", linewidth=0.8, zorder=3)
+
+        for j, (bar, val) in enumerate(zip(bars, vals)):
+            ax.text(bar.get_x() + bar.get_width() / 2,
+                    bar.get_height() + max_val * 0.015,
+                    f"{val:{fmt}}",
+                    ha="center", va="bottom",
+                    fontsize=11, fontweight="bold")
+
+            if annotate_bypass and mode == "agg_dynamic":
+                sc_id = scenarios[j]
+                r = df[(df["scenario_id"] == sc_id) & (df["mode"] == "agg_dynamic")]
+                if len(r) > 0:
+                    byp = float(r["bypass_pct"].values[0])
+                    if byp > 0.5 and bar.get_height() > max_val * 0.05:
+                        ax.text(bar.get_x() + bar.get_width() / 2,
+                                bar.get_height() * 0.45,
+                                f"↑{byp:.0f}%\nbypass",
+                                ha="center", va="center",
+                                fontsize=9, color="white", fontweight="bold")
+
+            if annotate_pie and mode == "agg_fixed":
+                sc_id = scenarios[j]
+                r = df[(df["scenario_id"] == sc_id) & (df["mode"] == "agg_fixed")]
+                if len(r) > 0:
+                    pw = float(r["pie_window_final_ms"].values[0])
+                    if pw > 0 and bar.get_height() > max_val * 0.05:
+                        ax.text(bar.get_x() + bar.get_width() / 2,
+                                bar.get_height() * 0.45,
+                                f"W={pw:.0f}ms",
+                                ha="center", va="center",
+                                fontsize=9, color="white", fontweight="bold")
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(
+        [f"{sid}\n{sn}" for sid, sn in zip(scenarios, sc_names)],
+        fontsize=12
     )
+    ax.set_ylim(0, max_val * 1.20)
+    ax.legend(fontsize=12, loc="upper left", framealpha=0.9)
+    ax.grid(axis="y", alpha=0.35, zorder=0)
 
-    def grouped_bars(ax, metric, ylabel, title, fmt=".1f",
-                     annotate_bypass=False, annotate_pie=False):
-        all_vals = []
-        bar_data = {}
-        for mode, off in zip(MODES, offsets):
-            vals = [
-                float(df[(df["scenario_id"] == s) & (df["mode"] == mode)][metric].values[0])
-                if len(df[(df["scenario_id"] == s) & (df["mode"] == mode)]) > 0 else 0.0
-                for s in scenarios
-            ]
-            all_vals.extend(vals)
-            bar_data[mode] = (vals, off)
 
-        max_val = max(all_vals) if all_vals else 1
-        for mode, (vals, off) in bar_data.items():
-            bars = ax.bar(x + off, vals, bar_width, label=mode_labels[mode],
-                          color=mode_colors[mode], edgecolor="white", linewidth=0.8, zorder=3)
-            for j, (bar, val) in enumerate(zip(bars, vals)):
-                ax.text(bar.get_x() + bar.get_width() / 2,
-                        bar.get_height() + max_val * 0.01,
-                        f"{val:{fmt}}", ha="center", va="bottom", fontsize=7, rotation=45)
-                if annotate_bypass and mode == "agg_dynamic":
-                    sc_id = scenarios[j]
-                    r = df[(df["scenario_id"] == sc_id) & (df["mode"] == "agg_dynamic")]
-                    if len(r) > 0:
-                        byp = float(r["bypass_pct"].values[0])
-                        if byp > 0.5:
-                            ax.text(bar.get_x() + bar.get_width() / 2,
-                                    bar.get_height() * 0.5,
-                                    f"↑{byp:.0f}%\nbypass",
-                                    ha="center", va="center", fontsize=6,
-                                    color="white", fontweight="bold")
-                if annotate_pie and mode == "agg_fixed":
-                    sc_id = scenarios[j]
-                    r = df[(df["scenario_id"] == sc_id) & (df["mode"] == "agg_fixed")]
-                    if len(r) > 0:
-                        pw = float(r["pie_window_final_ms"].values[0])
-                        if pw > 0:
-                            ax.text(bar.get_x() + bar.get_width() / 2,
-                                    bar.get_height() * 0.5,
-                                    f"W={pw:.0f}ms",
-                                    ha="center", va="center", fontsize=6,
-                                    color="white", fontweight="bold")
+# =============================================================================
+# VISUALISATION 1 — 6 figures séparées
+# =============================================================================
+def plot_benchmark(df):
+    plt.rcParams.update(FONT_CFG)
 
-        ax.set_title(title, fontweight="bold")
+    scenarios = list(df["scenario_id"].unique())
+    sc_names  = [df[df["scenario_id"] == s]["scenario_name"].iloc[0]
+                 for s in scenarios]
+
+    METRICS = [
+        ("signaling_reduction", "Reduction (%)",   "① Signaling Reduction per Scenario",  ".1f",  False, False, "fig1_signaling_reduction.png"),
+        ("mean_batch",          "Mean Batch Size",  "② Mean Batch Size per Scenario",      ".2f",  False, False, "fig2_mean_batch.png"),
+        ("psdb_viol_pct",       "Violation (%)",    "③ PSDB Violation Rate per Scenario",  ".1f",  True,  True,  "fig3_psdb_violations.png"),
+        ("p95_e2e_ms",          "Latency (ms)",     "④ p95 E2E Latency per Scenario",      ".1f",  False, False, "fig4_p95_latency.png"),
+        ("p99_e2e_ms",          "Latency (ms)",     "⑤ p99 E2E Latency per Scenario",      ".1f",  False, False, "fig5_p99_latency.png"),
+    ]
+
+    for metric, ylabel, title, fmt, ann_bypass, ann_pie, fname in METRICS:
+        fig, ax = plt.subplots(figsize=(13, 7))
+        fig.suptitle(title, fontsize=16, fontweight="bold")
+        _grouped_bars(ax, df, scenarios, sc_names, metric, fmt,
+                      annotate_bypass=ann_bypass, annotate_pie=ann_pie)
         ax.set_ylabel(ylabel)
-        ax.set_xticks(x)
-        ax.set_xticklabels([f"{sid}\n{sn}" for sid, sn in zip(scenarios, sc_names)], fontsize=8)
-        ax.legend(fontsize=8, loc="upper left")
-        ax.grid(axis="y", alpha=0.3, zorder=0)
+        ax.set_xlabel("Scenario")
+        plt.tight_layout()
+        plt.savefig(fname, dpi=150, bbox_inches="tight")
+        plt.close()
+        print(f"  PNG → {fname}")
 
-    grouped_bars(axs[0, 0], "signaling_reduction", "Reduction (%)", "① Signaling Reduction")
-    grouped_bars(axs[0, 1], "mean_batch",           "Mean Batch",    "② Mean Batch Size", fmt=".2f")
-    grouped_bars(axs[1, 0], "psdb_viol_pct",        "Violation (%)", "③ PSDB Violation Rate",
-                 annotate_bypass=True, annotate_pie=True)
-    grouped_bars(axs[1, 1], "p95_e2e_ms",           "Latency (ms)",  "④ p95 E2E Latency")
-    grouped_bars(axs[2, 0], "p99_e2e_ms",           "Latency (ms)",  "⑤ p99 E2E Latency")
-
-    ax = axs[2, 1]
+    # ── Figure 6 : Trade-off scatter ────────────────────────────────────────
+    fig, ax = plt.subplots(figsize=(11, 8))
+    fig.suptitle("⑥ Trade-off: Signaling Reduction vs PSDB Violations",
+                 fontsize=16, fontweight="bold")
+    markers = {"baseline": "o", "agg_fixed": "s", "agg_dynamic": "*"}
     for mode in MODES:
         df_m = df[df["mode"] == mode]
         ax.scatter(df_m["signaling_reduction"], df_m["psdb_viol_pct"],
-                   s=120, c=mode_colors[mode], edgecolors="black",
-                   linewidth=1.0, label=mode_labels[mode], zorder=5)
+                   s=200, c=mode_colors[mode], marker=markers[mode],
+                   edgecolors="black", linewidth=1.0,
+                   label=mode_labels[mode], zorder=5)
         for _, row in df_m.iterrows():
-            ax.annotate(row["scenario_id"], (row["signaling_reduction"], row["psdb_viol_pct"]),
-                        textcoords="offset points", xytext=(5, 3), fontsize=7)
-    ax.set_title("⑥ Trade-off : Signaling Reduction vs PSDB Violations", fontweight="bold")
+            ax.annotate(row["scenario_id"],
+                        (row["signaling_reduction"], row["psdb_viol_pct"]),
+                        textcoords="offset points", xytext=(8, 4),
+                        fontsize=11, fontweight="bold")
     ax.set_xlabel("Signaling Reduction (%)")
     ax.set_ylabel("PSDB Violation Rate (%)")
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=12, framealpha=0.9)
     ax.grid(alpha=0.3)
-
     plt.tight_layout()
-    plt.savefig("benchmark_results.png", dpi=150, bbox_inches="tight")
+    plt.savefig("fig6_tradeoff.png", dpi=150, bbox_inches="tight")
     plt.close()
-    print("  PNG → benchmark_results.png")
+    print("  PNG → fig6_tradeoff.png")
 
+    # ── Console table ────────────────────────────────────────────────────────
     print("\n" + "=" * 120)
     print(f"  {'Scenario':<20} {'Mode':<16} {'SigRed%':>7} {'Batch':>6} "
           f"{'p95ms':>7} {'Viol%':>6} {'Viol_buf':>9} {'Viol_byp':>9} "
@@ -627,106 +680,153 @@ def plot_benchmark(df):
 # =============================================================================
 # VISUALISATION 2 — [F6] Donuts source violations CNA
 # =============================================================================
+# =============================================================================
+# VISUALISATION 2 — Tableau récapitulatif violations CNA (remplace les donuts)
+# =============================================================================
 def plot_violation_donuts(df):
-    """
-    6 donuts — un par scénario, CNA uniquement.
-    Décompose les violations en : Bypass | Buffer | No Violation
-    Lit les vraies valeurs depuis le DataFrame benchmark.
-    """
+    plt.rcParams.update(FONT_CFG)
+
     COLORS = {
         "no_viol":       "#4CAF50",
-        "viol_buffered": "#FF9800",
         "viol_bypass":   "#E53935",
+        "viol_buffered": "#FF9800",
+        "header":        "#2C3E50",
+        "row_even":      "#F8F9FA",
+        "row_odd":       "#FFFFFF",
+        "driver_ok":     "#E8F5E9",
+        "driver_bypass": "#FFEBEE",
+        "driver_buffer": "#FFF3E0",
     }
 
     df_cna    = df[df["mode"] == "agg_dynamic"].copy()
-    scenarios = df_cna["scenario_id"].unique()
+    scenarios = list(df_cna["scenario_id"].unique())
 
-    fig, axs = plt.subplots(2, 3, figsize=(16, 10))
-    axs = axs.flatten()
-    fig.suptitle(
-        "CNA — Violation Source Breakdown per Scenario\n"
-        "🔴 Bypass (psdb résiduel < seuil adaptatif)  |  "
-        "🟠 Buffer (fenêtre trop longue)  |  🟢 No Violation",
-        fontsize=13, fontweight="bold", y=1.01,
-    )
+    # ── Calcul des valeurs pour chaque scénario ──────────────────────────────
+    table_data = []
+    row_colors = []
 
-    for i, sc_id in enumerate(scenarios):
+    for sc_id in scenarios:
         row = df_cna[df_cna["scenario_id"] == sc_id].iloc[0]
 
-        viol_total   = float(row["psdb_viol_pct"])
-        bypass_count = float(row.get("bypass_count",    0))
-        total_req    = float(row.get("total_requests",  1))
-        viol_byp_rate = float(row.get("viol_bypass_pct",   0.0))  # % parmi bypasses
-        viol_buf_rate = float(row.get("viol_buffered_pct", 0.0))  # % parmi buffered
+        viol_total    = float(row["psdb_viol_pct"])
+        bypass_count  = float(row.get("bypass_count",    0))
+        total_req     = float(row.get("total_requests",  1))
+        viol_byp_rate = float(row.get("viol_bypass_pct",   0.0))
+        viol_buf_rate = float(row.get("viol_buffered_pct", 0.0))
 
-        # Convertir en % du total des requêtes
         bypass_share   = bypass_count / total_req if total_req > 0 else 0.0
         buffered_share = 1.0 - bypass_share
 
-        viol_byp_global = (viol_byp_rate / 100.0) * bypass_share   * 100.0
-        viol_buf_global = (viol_buf_rate / 100.0) * buffered_share  * 100.0
+        viol_byp_global = (viol_byp_rate / 100.0) * bypass_share  * 100.0
+        viol_buf_global = (viol_buf_rate / 100.0) * buffered_share * 100.0
         no_viol_global  = max(0.0, 100.0 - viol_byp_global - viol_buf_global)
 
-        sizes  = [no_viol_global, viol_byp_global, viol_buf_global]
-        colors = [COLORS["no_viol"], COLORS["viol_bypass"], COLORS["viol_buffered"]]
-
-        ax = axs[i]
-        wedges, texts, autotexts = ax.pie(
-            sizes,
-            labels=None,
-            colors=colors,
-            autopct=lambda p: f"{p:.1f}%" if p > 1.5 else "",
-            pctdistance=0.78,
-            startangle=90,
-            wedgeprops=dict(width=0.52, edgecolor="white", linewidth=2.5),
-        )
-        for at in autotexts:
-            at.set_fontsize(11)
-            at.set_fontweight("bold")
-            at.set_color("white")
-
-        # Centre du donut : total violations + driver
         if viol_total < 2.0:
-            driver, center_color = "OK ",      COLORS["no_viol"]
+            driver      = "✓ OK"
+            driver_color = COLORS["driver_ok"]
         elif viol_byp_global >= viol_buf_global:
-            driver, center_color = "BYPASS ",  COLORS["viol_bypass"]
+            driver      = "BYPASS"
+            driver_color = COLORS["driver_bypass"]
         else:
-            driver, center_color = "BUFFER ",  COLORS["viol_buffered"]
+            driver      = "BUFFER"
+            driver_color = COLORS["driver_buffer"]
 
-        ax.text(0,  0.10, f"{viol_total:.1f}%",
-                ha="center", va="center", fontsize=16,
-                fontweight="bold", color=center_color)
-        ax.text(0, -0.18, "violations",
-                ha="center", va="center", fontsize=9, color="#666")
+        table_data.append([
+            f"{sc_id} — {row['scenario_name']}",
+            f"n={int(row['n_ues'])}  |  {row['load_profile']}  |  NEF={row['nef_profile']}  |  psdb={row['psdb_profile']}",
+            f"{no_viol_global:.1f}%",
+            f"{viol_byp_global:.1f}%",
+            f"{viol_buf_global:.1f}%",
+            f"{viol_total:.1f}%",
+            driver,
+        ])
+        row_colors.append(driver_color)
 
-        sc_name  = row["scenario_name"]
-        n_ues    = int(row["n_ues"])
-        nef_p    = row["nef_profile"]
-        psdb_p   = row["psdb_profile"]
-        load_p   = row["load_profile"]
-        ax.set_title(
-            f"{sc_id} — {sc_name}\n"
-            f"n={n_ues} | {load_p} | NEF={nef_p} | psdb={psdb_p}\n"
-            f"Driver : {driver}",
-            fontsize=9, fontweight="bold", pad=14,
-            color=center_color,
-        )
-
-    # Légende globale
-    patches = [
-        mpatches.Patch(color=COLORS["no_viol"],       label="🟢 No Violation"),
-        mpatches.Patch(color=COLORS["viol_bypass"],   label="🔴 Bypass Violation"),
-        mpatches.Patch(color=COLORS["viol_buffered"], label="🟠 Buffer Violation"),
+    # ── Création de la figure ────────────────────────────────────────────────
+    col_labels = [
+        "Scenario",
+        "Configuration",
+        "🟢 No Violation",
+        "🔴 Bypass Viol.",
+        "🟠 Buffer Viol.",
+        "Total Viol.",
+        "Driver",
     ]
-    fig.legend(handles=patches, loc="lower center", ncol=3,
-               fontsize=11, frameon=True, bbox_to_anchor=(0.5, -0.03),
-               fancybox=True, framealpha=0.9)
+    col_widths = [0.16, 0.30, 0.11, 0.11, 0.11, 0.10, 0.09]
+
+    fig, ax = plt.subplots(figsize=(18, 5))
+    ax.axis("off")
+    fig.suptitle(
+        "CNA — PSDB Violation Source Breakdown per Scenario",
+        fontsize=16, fontweight="bold", y=1.02,
+    )
+
+    tbl = ax.table(
+        cellText=table_data,
+        colLabels=col_labels,
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(12)
+    tbl.scale(1, 2.4)
+
+    # Style header
+    for col_idx in range(len(col_labels)):
+        cell = tbl[0, col_idx]
+        cell.set_facecolor(COLORS["header"])
+        cell.set_text_props(color="white", fontweight="bold", fontsize=12)
+        cell.set_edgecolor("white")
+
+    # Style data rows
+    for row_idx, (bg_color, data_row) in enumerate(zip(row_colors, table_data), start=1):
+        driver_val = data_row[6]
+        for col_idx in range(len(col_labels)):
+            cell = tbl[row_idx, col_idx]
+            cell.set_edgecolor("#DDDDDD")
+
+            # Colonne Driver → couleur spécifique
+            if col_idx == 6:
+                cell.set_facecolor(bg_color)
+                cell.set_text_props(fontweight="bold", fontsize=12)
+            # Colonne No Violation → vert clair
+            elif col_idx == 2:
+                cell.set_facecolor("#E8F5E9")
+            # Colonne Bypass Viol. → rouge clair
+            elif col_idx == 3:
+                cell.set_facecolor("#FFEBEE")
+            # Colonne Buffer Viol. → orange clair
+            elif col_idx == 4:
+                cell.set_facecolor("#FFF3E0")
+            # Colonne Total Viol. → gris
+            elif col_idx == 5:
+                cell.set_facecolor("#ECEFF1")
+                cell.set_text_props(fontweight="bold")
+            # Autres colonnes → alternance pair/impair
+            else:
+                cell.set_facecolor(COLORS["row_even"] if row_idx % 2 == 0
+                                   else COLORS["row_odd"])
+
+    # Largeurs de colonnes
+    for col_idx, width in enumerate(col_widths):
+        tbl.auto_set_column_width(col_idx)
+        for row_idx in range(len(table_data) + 1):
+            tbl[row_idx, col_idx].set_width(width)
+
+    # Légende en bas
+    legend_text = (
+        "🟢 No Violation : requêtes sans dépassement PSDB    "
+        "🔴 Bypass Violation : psdb résiduel < seuil adaptatif à l'arrivée    "
+        "🟠 Buffer Violation : fenêtre d'agrégation trop longue"
+    )
+    fig.text(0.5, -0.04, legend_text,
+             ha="center", fontsize=10, color="#555555",
+             style="italic")
 
     plt.tight_layout()
-    plt.savefig("violation_breakdown_donuts.png", dpi=150, bbox_inches="tight")
+    plt.savefig("fig7_violation_table.png", dpi=150, bbox_inches="tight")
     plt.close()
-    print("  PNG → violation_breakdown_donuts.png")
+    print("  PNG → fig7_violation_table.png")
 
 
 if __name__ == "__main__":
